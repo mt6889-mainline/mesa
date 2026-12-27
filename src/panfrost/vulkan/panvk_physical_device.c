@@ -66,6 +66,7 @@
 
 PER_ARCH_FUNCS(6);
 PER_ARCH_FUNCS(7);
+PER_ARCH_FUNCS(9);
 PER_ARCH_FUNCS(10);
 PER_ARCH_FUNCS(11);
 PER_ARCH_FUNCS(12);
@@ -416,6 +417,7 @@ panvk_physical_device_init(struct panvk_physical_device *device,
       }
       break;
 
+   case 9:
    case 10:
    case 12:
    case 13:

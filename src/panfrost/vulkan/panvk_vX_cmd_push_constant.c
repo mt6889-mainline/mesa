@@ -23,7 +23,7 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
 
    *push_uniforms = panvk_cmd_alloc_dev_mem(
       cmdbuf, desc, shader->fau.total_count * sizeof(uint64_t) * repeat_count,
-      sizeof(uint64_t));
+      PAN_ARCH == 9 ? 16 : sizeof(uint64_t));
 
    if (!push_uniforms->gpu)
       return VK_ERROR_OUT_OF_DEVICE_MEMORY;

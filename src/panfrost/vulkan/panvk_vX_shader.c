@@ -120,6 +120,10 @@ panvk_lower_sysvals(nir_builder *b, nir_instr *instr, void *data)
          val = nir_imm_zero(b, 1, 32);
          break;
       } else if (b->shader->info.stage == MESA_SHADER_VERTEX) {
+#if PAN_ARCH < 10
+         val = load_sysval(b, graphics, bit_size, layer_id);
+         break;
+#else
          /* On v14+ we have real multiview and view_index comes from a preload
           * in the vertex stage.  On earlier generations, view_index in vertex
           * shaders gets lowered away by nir_lower_multiview() so we should
@@ -127,6 +131,7 @@ panvk_lower_sysvals(nir_builder *b, nir_instr *instr, void *data)
           */
          assert(PAN_ARCH >= 14);
          return false;
+#endif
       }
 
       /* For fragment shaders, it's the same as layer_id */
@@ -240,7 +245,7 @@ panvk_lower_sysvals(nir_builder *b, nir_instr *instr, void *data)
    return true;
 }
 
-#if PAN_ARCH < 9
+#if PAN_ARCH < 10
 static bool
 lower_layer_writes(nir_shader *nir)
 {
@@ -515,7 +520,7 @@ panvk_preprocess_nir(struct vk_physical_device *vk_pdev,
    if (nir->info.stage == MESA_SHADER_FRAGMENT)
       NIR_PASS(_, nir, nir_opt_vectorize_io_vars, nir_var_shader_out);
 
-#if PAN_ARCH < 9
+#if PAN_ARCH < 10
    /* This needs to be done before lower_io_vars_to_temporaries, because we
     * generate additional writes to gl_Position and we want those to be
     * collected into one by lower_io_vars_to_temporaries.
