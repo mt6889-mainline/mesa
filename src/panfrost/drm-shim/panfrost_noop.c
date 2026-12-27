@@ -64,9 +64,12 @@ panfrost_ioctl_get_param(int fd, unsigned long request, void *arg)
       return 0;
    }
 
+   case DRM_PANFROST_PARAM_ALLOWED_JM_CTX_PRIORITIES:
+      gp->value = BITFIELD_BIT(PANFROST_JM_CTX_PRIORITY_MEDIUM);
+      return 0;
    case DRM_PANFROST_PARAM_SHADER_PRESENT:
-      /* Assume an MP4 GPU */
-      gp->value = 0xF;
+      /* The MT6889 G77 has nine cores spanning non-contiguous core IDs. */
+      gp->value = pan_get_gpu_id() == 0x9080 ? 0x660067 : 0xF;
       return 0;
    case DRM_PANFROST_PARAM_L2_FEATURES:
       gp->value = 0x7120306;
@@ -82,6 +85,8 @@ panfrost_ioctl_get_param(int fd, unsigned long request, void *arg)
       gp->value = ~0;
       return 0;
    case DRM_PANFROST_PARAM_GPU_REVISION:
+      gp->value = pan_get_gpu_id() == 0x9080 ? 0x11 : 0;
+      return 0;
    case DRM_PANFROST_PARAM_THREAD_TLS_ALLOC:
    case DRM_PANFROST_PARAM_AFBC_FEATURES:
    case DRM_PANFROST_PARAM_THREAD_FEATURES:
