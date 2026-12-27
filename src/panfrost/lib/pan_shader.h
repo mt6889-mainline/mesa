@@ -223,7 +223,7 @@ pan_shader_prepare_rsd(const struct pan_shader_info *shader_info,
 #endif /* PAN_ARCH */
 #endif
 
-#if PAN_ARCH >= 10
+#if PAN_ARCH >= 9
 static inline uint64_t
 pan_shader_get_spd_addr(const struct pan_shader_info *shader_info,
                         uint64_t spd_ptr)

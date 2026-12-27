@@ -631,4 +631,127 @@ panlib_draw_index_minmax_search_helper(global uint8_t *index_buffer_ptr,
    atomic_fetch_min(min_ptr, local_min);
    atomic_fetch_max(max_ptr, local_max);
 }
+#elif PAN_ARCH == 9
+
+static void
+panlib_v9_patch_mv_job(global uint8_t *mv_job, uint32_t count,
+                       uint32_t instance_count, int32_t base_vertex,
+                       uint64_t indices_addr, bool has_indices)
+{
+   const bool is_no_op = count == 0 || instance_count == 0;
+   global struct mali_job_header_packed *hdr_ptr =
+      (global struct mali_job_header_packed *)mv_job;
+
+   pan_unpack(hdr_ptr, JOB_HEADER, hdr_unpacked);
+   pan_pack(hdr_ptr, JOB_HEADER, cfg) {
+      memcpy(&cfg, &hdr_unpacked, sizeof(cfg));
+      cfg.type = is_no_op ? MALI_JOB_TYPE_NULL : MALI_JOB_TYPE_MALLOC_VERTEX;
+   }
+
+   if (is_no_op)
+      return;
+
+   global struct mali_primitive_packed *prim_ptr =
+      (global struct mali_primitive_packed *)(mv_job +
+                                              pan_section_offset(
+                                                 MALLOC_VERTEX_JOB, PRIMITIVE));
+   pan_unpack(prim_ptr, PRIMITIVE, prim_unpacked);
+   pan_pack(prim_ptr, PRIMITIVE, cfg) {
+      memcpy(&cfg, &prim_unpacked, sizeof(cfg));
+      cfg.index_count = count;
+      cfg.base_vertex_offset = base_vertex;
+   }
+
+   global struct mali_count_packed *inst_ptr =
+      (global struct mali_count_packed *)(mv_job +
+                                          pan_section_offset(
+                                             MALLOC_VERTEX_JOB,
+                                             INSTANCE_COUNT));
+   pan_pack(inst_ptr, COUNT, cfg) {
+      cfg.count = instance_count;
+   }
+
+   if (has_indices) {
+      global struct mali_indices_packed *idx_ptr =
+         (global struct mali_indices_packed *)(mv_job +
+                                               pan_section_offset(
+                                                  MALLOC_VERTEX_JOB, INDICES));
+      pan_pack(idx_ptr, INDICES, cfg) {
+         cfg.address = indices_addr;
+      }
+   }
+}
+
+KERNEL(1)
+panlib_draw_indirect_v9(constant VkDrawIndirectCommand *cmd,
+                        global uint8_t *mv_job,
+                        global uint32_t *first_vertex_sysval,
+                        global uint32_t *first_instance_sysval,
+                        global struct mali_attribute_packed *attribs,
+                        uint32_t attribs_changing_mask)
+{
+   const uint32_t count = cmd->vertexCount;
+   const uint32_t instance_count = cmd->instanceCount;
+   const uint32_t first_vertex = cmd->firstVertex;
+   const uint32_t first_instance = cmd->firstInstance;
+
+   panlib_v9_patch_mv_job(mv_job, count, instance_count, (int32_t)first_vertex,
+                          0, false);
+
+   if (count == 0 || instance_count == 0)
+      return;
+
+   *first_vertex_sysval = first_vertex;
+   *first_instance_sysval = first_instance;
+
+   if (first_instance && attribs_changing_mask) {
+      for (uint32_t i = 0; i < 16; i++) {
+         if (!(attribs_changing_mask & (1u << i)))
+            continue;
+         pan_unpack(&attribs[i], ATTRIBUTE, a);
+         a.offset += first_instance * a.stride;
+         pan_pack(&attribs[i], ATTRIBUTE, cfg) {
+            memcpy(&cfg, &a, sizeof(cfg));
+         }
+      }
+   }
+}
+
+KERNEL(1)
+panlib_draw_indexed_indirect_v9(constant VkDrawIndexedIndirectCommand *cmd,
+                                uint64_t index_buffer_ptr, uint32_t index_size,
+                                global uint8_t *mv_job,
+                                global uint32_t *first_vertex_sysval,
+                                global uint32_t *first_instance_sysval,
+                                global struct mali_attribute_packed *attribs,
+                                uint32_t attribs_changing_mask)
+{
+   const uint32_t count = cmd->indexCount;
+   const uint32_t instance_count = cmd->instanceCount;
+   const uint32_t first_index = cmd->firstIndex;
+   const int32_t vertex_offset = cmd->vertexOffset;
+   const uint32_t first_instance = cmd->firstInstance;
+
+   panlib_v9_patch_mv_job(mv_job, count, instance_count, vertex_offset,
+                          index_buffer_ptr + (uint64_t)first_index * index_size,
+                          true);
+
+   if (count == 0 || instance_count == 0)
+      return;
+
+   *first_vertex_sysval = (uint32_t)vertex_offset;
+   *first_instance_sysval = first_instance;
+
+   if (first_instance && attribs_changing_mask) {
+      for (uint32_t i = 0; i < 16; i++) {
+         if (!(attribs_changing_mask & (1u << i)))
+            continue;
+         pan_unpack(&attribs[i], ATTRIBUTE, a);
+         a.offset += first_instance * a.stride;
+         pan_pack(&attribs[i], ATTRIBUTE, cfg) {
+            memcpy(&cfg, &a, sizeof(cfg));
+         }
+      }
+   }
+}
 #endif
