@@ -131,7 +131,19 @@ minigbm_buffer_info(const native_handle_t *handle,
       out->strides[i] = stride;
    }
 
-   out->drm_fourcc = words[20];
+   /* minigbm uses a private fourcc for Android's YV12 stride rules.
+    * The handle already gives us the padded Y, V and U plane layouts.
+    * DRM consumers need the standard YVU420 code for those planes.
+    */
+   uint32_t format = words[20];
+   if (format == fourcc_code('9', '9', '9', '7')) {
+      if (planes != 3 || modifier != DRM_FORMAT_MOD_LINEAR)
+         return -EINVAL;
+
+      format = DRM_FORMAT_YVU420;
+   }
+
+   out->drm_fourcc = format;
    out->modifier = modifier;
    out->alloc_size = size;
    out->num_planes = planes;
