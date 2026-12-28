@@ -25,6 +25,7 @@
 #include "panvk_queue.h"
 
 #include "util/libsync.h"
+#include "vk_common_entrypoints.h"
 #include "vk_drm_syncobj.h"
 #include "vk_framebuffer.h"
 
@@ -429,6 +430,20 @@ panvk_per_arch(create_gpu_queue)(struct panvk_device *device,
    if (result != VK_SUCCESS)
       goto err_free_queue;
 
+   if (queue_idx > 0) {
+      /* JM has one queue family and a shared tiler heap. Keep vertex and
+       * fragment submissions together on queue zero, with a separate
+       * deferred submit list for each logical queue.
+       */
+      struct vk_queue *real =
+         list_first_entry(&device->vk.queues, struct vk_queue, link);
+      assert(real->queue_family_index == create_info->queueFamilyIndex);
+      assert(real->index_in_family == 0);
+      vk_queue_set_emulated(&queue->vk, real);
+      *out_queue = &queue->vk;
+      return VK_SUCCESS;
+   }
+
    int ret = pan_kmod_sync_create(device->kmod.dev, DRM_SYNCOBJ_CREATE_SIGNALED,
                                   &queue->sync);
    if (ret) {
@@ -454,7 +469,8 @@ void panvk_per_arch(destroy_gpu_queue)(struct vk_queue *vk_queue)
    struct panvk_device *dev = to_panvk_device(vk_queue->base.device);
 
    vk_queue_finish(&queue->vk);
-   pan_kmod_sync_destroy(dev->kmod.dev, queue->sync);
+   if (queue->sync)
+      pan_kmod_sync_destroy(dev->kmod.dev, queue->sync);
    vk_free(&dev->vk.alloc, queue);
 }
 
@@ -470,14 +486,18 @@ panvk_per_arch(QueueWaitIdle)(VkQueue _queue)
    VK_FROM_HANDLE(panvk_gpu_queue, queue, _queue);
    struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
 
-   /* we need to use vk_common_QueueWaitIdle if we ever go threaded */
-   assert(queue->vk.submit.mode != VK_QUEUE_SUBMIT_MODE_THREADED);
-
    if (vk_device_is_lost(&dev->vk)) {
       /* Check printf buffer one more time before exiting */
       u_printf_with_ctx(stdout, &dev->printf.ctx);
       return VK_ERROR_DEVICE_LOST;
    }
+
+   /* A snapshot of the shared syncobj would miss deferred submissions on
+    * either logical queue. Enqueue an idle fence through the runtime.
+    */
+   if (queue->vk.real_queue ||
+       queue->vk.submit.mode == VK_QUEUE_SUBMIT_MODE_THREADED)
+      return vk_common_QueueWaitIdle(_queue);
 
    ASSERTED int ret = pan_kmod_sync_wait(dev->kmod.dev, &queue->sync, 1,
                                          INT64_MAX,

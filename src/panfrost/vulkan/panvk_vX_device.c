@@ -408,6 +408,14 @@ panvk_queue_destroy(struct vk_queue *queue)
 }
 
 static void
+panvk_destroy_queues(struct panvk_device *device)
+{
+   /* Destroy aliases before the real queue and its submission lock. */
+   list_for_each_entry_safe_rev(struct vk_queue, queue, &device->vk.queues, link)
+      panvk_queue_destroy(queue);
+}
+
+static void
 init_va_heap(struct panvk_va_heap *heap, uint64_t start, uint64_t end)
 {
    heap->start = start;
@@ -684,8 +692,7 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
    return VK_SUCCESS;
 
 err_finish_queues:
-   vk_foreach_queue_safe(queue, &device->vk)
-      panvk_queue_destroy(queue);
+   panvk_destroy_queues(device);
 
    panvk_meta_cleanup(device);
 
@@ -738,8 +745,7 @@ panvk_per_arch(destroy_device)(struct panvk_device *device,
 
    panvk_per_arch(utrace_context_fini)(device);
 
-   vk_foreach_queue_safe(queue, &device->vk)
-      panvk_queue_destroy(queue);
+   panvk_destroy_queues(device);
 
    panvk_precomp_cleanup(device);
 #if PAN_ARCH >= 10 && PAN_ARCH < 14

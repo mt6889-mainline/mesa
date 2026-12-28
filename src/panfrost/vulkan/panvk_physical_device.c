@@ -559,6 +559,14 @@ panvk_GetPhysicalDeviceQueueFamilyProperties2(
                           pQueueFamilyPropertyCount);
    unsigned arch = pan_arch(physical_device->kmod.dev->props.gpu_id);
 
+   /* Limit CSF to two queues to avoid timeouts in CTS. Android HWUI also
+    * uses a second graphics queue on G77, backed by the same JM stream.
+    */
+   bool two_queues = arch >= 10;
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   two_queues |= physical_device->model->gpu_prod_id == PAN_PROD_ID(9, 0, 0);
+#endif
+
    const VkQueueFamilyProperties qfamily_props[PANVK_QUEUE_FAMILY_COUNT] = {
       [PANVK_QUEUE_FAMILY_GPU] = {
          .queueFlags =
@@ -566,9 +574,7 @@ panvk_GetPhysicalDeviceQueueFamilyProperties2(
             (physical_device->vk.supported_features.sparseBinding
                 ? VK_QUEUE_SPARSE_BINDING_BIT
                 : 0),
-         /* On v10+ we can support up to 127 queues but this causes timeout on
-            some CTS tests */
-         .queueCount = arch >= 10 ? 2 : 1,
+         .queueCount = two_queues ? 2 : 1,
          .timestampValidBits =
             physical_device->vk.properties.timestampComputeAndGraphics ? 64 : 0,
          .minImageTransferGranularity = {1, 1, 1},
