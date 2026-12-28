@@ -2479,7 +2479,7 @@ prepare_malloc_vertex_job(struct panvk_cmd_buffer *cmdbuf,
     */
    memset(ptr.cpu, 0, pan_size(MALLOC_VERTEX_JOB));
 
-   util_dynarray_append(&batch->jobs, ptr.cpu);
+   util_dynarray_append(&batch->malloc_vertex_jobs, ptr.cpu);
    draw->mv_job = ptr;
 
    pan_section_pack(ptr.cpu, MALLOC_VERTEX_JOB, PRIMITIVE, cfg) {

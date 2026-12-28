@@ -45,23 +45,25 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
 
    /* Reset the batch if it's already been issued */
    if (batch->issued) {
-      util_dynarray_foreach(&batch->jobs, void *, job) {
+      util_dynarray_foreach(&batch->jobs, void *, job)
          memset(*job, 0, 4 * 4);
+
 #if PAN_ARCH == 9
-         /* Malloc vertex jobs write the allocation pointer and strides
-          * back into the draw descriptor. Replaying them with the previous
-          * allocation still present can cause DATA_INVALID_FAULT.
-          */
-         pan_cast_and_unpack(*job, JOB_HEADER, header);
-         if (header.type == MALI_JOB_TYPE_MALLOC_VERTEX) {
-            pan_section_unpack(*job, MALLOC_VERTEX_JOB, DRAW, draw);
-            pan_section_pack(*job, MALLOC_VERTEX_JOB, DRAW, cfg) {
-               cfg = draw;
-               cfg.vertex_array = (struct MALI_VERTEX_ARRAY){.packet = true};
-            }
-         }
-#endif
+      /* Avoid reading back job headers and entire draw descriptors from
+       * GPU memory. The allocator writes only the pointer and strides in
+       * DRAW words 2..4. Restore the packet bit used at record time.
+       */
+      struct mali_vertex_array_packed initial;
+      pan_pack(&initial, VERTEX_ARRAY, cfg) {
+         cfg.packet = true;
       }
+      util_dynarray_foreach(&batch->malloc_vertex_jobs, void *, job) {
+         memset(*job, 0, 4 * 4);
+         struct mali_draw_packed *draw =
+            pan_section_ptr(*job, MALLOC_VERTEX_JOB, DRAW);
+         memcpy(&draw->opaque[2], &initial, sizeof(initial));
+      }
+#endif
 
       /* Reset the tiler before re-issuing the batch */
       if (batch->tiler.ctx_descs.cpu) {
