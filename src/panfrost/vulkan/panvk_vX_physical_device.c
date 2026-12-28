@@ -881,6 +881,12 @@ panvk_per_arch(get_physical_device_properties)(
       g77 && timestamp_period > 0 && max_cbuf_atts >= 8 &&
       max_threads_per_wg >= 256;
 
+   /* Quiet device detection for this fork's G77 build. Keep the actual
+    * conformance version independent of the advertised API version.
+    */
+   if (PAN_ARCH != 10 && !g77_supports_vulkan_1_4)
+      vk_warn_non_conformant_implementation("panvk");
+
    /* Ensure that the max threads count per workgroup is valid for Bifrost */
    assert(PAN_ARCH > 8 || max_threads_per_wg <= 1024);
 
