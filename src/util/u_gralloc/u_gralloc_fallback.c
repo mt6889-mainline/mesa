@@ -16,6 +16,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 
 struct fallback_gralloc {
@@ -97,6 +98,47 @@ fallback_gralloc_get_yuv_info(struct u_gralloc *gralloc,
    return 0;
 }
 
+/* Droidloom's minigbm uses the 36-word cros_gralloc_handle ABI. Its
+ * Mapper 5 module has no legacy gralloc hooks and NDK builds lack libui.
+ * The image FDs occupy the first slots, followed by an optional metadata
+ * FD. All offsets below are relative to the start of native_handle::data.
+ */
+static int
+minigbm_buffer_info(const native_handle_t *handle,
+                    struct u_gralloc_buffer_basic_info *out)
+{
+   const uint32_t *words = (const uint32_t *)handle->data;
+   const uint32_t planes = words[31];
+   const bool reserved = words[32] || words[33];
+   const uint64_t size = words[34] | ((uint64_t)words[35] << 32);
+   const uint64_t modifier = words[22] | ((uint64_t)words[23] << 32);
+
+   if (!planes || planes > ARRAY_SIZE(out->fds) ||
+       planes + reserved != (unsigned)handle->numFds || !words[20] ||
+       modifier == DRM_FORMAT_MOD_INVALID || modifier == UINT64_MAX || !size)
+      return -EINVAL;
+
+   for (unsigned i = 0; i < planes; ++i) {
+      const uint32_t stride = words[5 + i];
+      const uint32_t offset = words[9 + i];
+      const uint32_t bytes = words[13 + i];
+      if (handle->data[i] < 0 || !stride || stride > INT_MAX ||
+          offset > INT_MAX || !bytes || (uint64_t)offset + bytes > size)
+         return -EINVAL;
+
+      out->fds[i] = handle->data[i];
+      out->offsets[i] = offset;
+      out->strides[i] = stride;
+   }
+
+   out->drm_fourcc = words[20];
+   out->modifier = modifier;
+   out->alloc_size = size;
+   out->num_planes = planes;
+   out->layer_count = 1;
+   return 0;
+}
+
 static int
 fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
                                  struct u_gralloc_buffer_handle *hnd,
@@ -106,8 +148,13 @@ fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
    int drm_fourcc = 0;
    int stride = 0;
 
-   if (hnd->handle->numFds == 0)
+   const native_handle_t *handle = hnd->handle;
+   if (!handle || handle->numFds <= 0)
       return -EINVAL;
+
+   if (handle->numFds <= 5 && handle->numInts == 36 - handle->numFds &&
+       (uint32_t)handle->data[26] == 0xabcddcba)
+      return minigbm_buffer_info(handle, out);
 
    if (is_hal_format_yuv(hnd->hal_format)) {
       int ret = fallback_gralloc_get_yuv_info(gralloc, hnd, out);
