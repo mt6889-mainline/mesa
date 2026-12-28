@@ -45,8 +45,23 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
 
    /* Reset the batch if it's already been issued */
    if (batch->issued) {
-      util_dynarray_foreach(&batch->jobs, void *, job)
-         memset((*job), 0, 4 * 4);
+      util_dynarray_foreach(&batch->jobs, void *, job) {
+         memset(*job, 0, 4 * 4);
+#if PAN_ARCH == 9
+         /* Malloc vertex jobs write the allocation pointer and strides
+          * back into the draw descriptor. Replaying them with the previous
+          * allocation still present can cause DATA_INVALID_FAULT.
+          */
+         pan_cast_and_unpack(*job, JOB_HEADER, header);
+         if (header.type == MALI_JOB_TYPE_MALLOC_VERTEX) {
+            pan_section_unpack(*job, MALLOC_VERTEX_JOB, DRAW, draw);
+            pan_section_pack(*job, MALLOC_VERTEX_JOB, DRAW, cfg) {
+               cfg = draw;
+               cfg.vertex_array = (struct MALI_VERTEX_ARRAY){.packet = true};
+            }
+         }
+#endif
+      }
 
       /* Reset the tiler before re-issuing the batch */
       if (batch->tiler.ctx_descs.cpu) {
