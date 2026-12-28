@@ -60,7 +60,12 @@ panvk_per_arch(CreateQueryPool)(VkDevice _device,
 #endif
       break;
    }
-#if PAN_ARCH >= 10
+#if PAN_ARCH == 9
+   case VK_QUERY_TYPE_TIMESTAMP:
+      /* JM has one ordered stream and a separate availability word. */
+      reports_per_query = 1;
+      break;
+#elif PAN_ARCH >= 10
    case VK_QUERY_TYPE_TIMESTAMP: {
       /* One value per subqueue + 1 value for metadata. */
       reports_per_query = PANVK_SUBQUEUE_COUNT + 1;
@@ -271,7 +276,12 @@ panvk_per_arch(GetQueryPoolResults)(VkDevice _device, VkQueryPool queryPool,
                                                 pool->reports_per_query);
             break;
          }
-#if PAN_ARCH >= 10
+#if PAN_ARCH == 9
+         case VK_QUERY_TYPE_TIMESTAMP:
+            if (write_results)
+               cpu_write_query_result(dst, 0, flags, src[0].value);
+            break;
+#elif PAN_ARCH >= 10
          case VK_QUERY_TYPE_TIMESTAMP: {
             if (write_results)
                cpu_write_timestamp_query_result(dst, 0, flags, src,

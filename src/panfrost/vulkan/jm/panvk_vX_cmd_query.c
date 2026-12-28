@@ -15,6 +15,7 @@
 #include "genxml/gen_macros.h"
 
 #include "panvk_buffer.h"
+#include "panvk_cmd_alloc.h"
 #include "panvk_cmd_buffer.h"
 #include "panvk_cmd_meta.h"
 #include "panvk_cmd_precomp.h"
@@ -45,8 +46,9 @@ panvk_emit_write_job(struct panvk_cmd_buffer *cmd, struct panvk_batch *batch,
                      enum mali_write_value_type type, uint64_t addr,
                      uint64_t value)
 {
-   struct pan_ptr job =
-      pan_pool_alloc_desc(&cmd->desc_pool.base, WRITE_VALUE_JOB);
+   struct pan_ptr job = panvk_cmd_alloc_desc(cmd, WRITE_VALUE_JOB);
+   if (!job.gpu)
+      return;
 
    pan_section_pack(job.cpu, WRITE_VALUE_JOB, PAYLOAD, payload) {
       payload.type = type;
@@ -121,10 +123,41 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
                                    VkPipelineStageFlags2 stage,
                                    VkQueryPool queryPool, uint32_t query)
 {
-   UNUSED VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
-   UNUSED VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+#if PAN_ARCH == 9
+   VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
 
+   /* WRITE_VALUE executes on the non-fragment chain. Use a batch boundary
+    * for every stage so the timestamp also waits for earlier fragment jobs.
+    * The next batch waits for both the timestamp and availability writes.
+    */
+   const bool resume = cmd->cur_batch != NULL;
+   const bool preserve_fb = resume && cmd->cur_batch->fb.desc.gpu;
+   const unsigned views = MAX2(1, util_bitcount(cmd->state.gfx.render.view_mask));
+   panvk_per_arch(cmd_close_batch)(cmd);
+   struct panvk_batch *batch = panvk_per_arch(cmd_open_batch)(cmd);
+
+   /* The kernel enables the GPU timestamp counter while this chain runs. */
+   batch->needs_cycle_count = true;
+
+   /* Each active view consumes a consecutive query slot. */
+   for (unsigned i = 0; i < views; i++) {
+      panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_SYSTEM_TIMESTAMP,
+                           panvk_query_report_dev_addr(pool, query + i), 0);
+      panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_IMMEDIATE_32,
+                           panvk_query_available_dev_addr(pool, query + i), 1);
+   }
+   panvk_per_arch(cmd_close_batch)(cmd);
+
+   if (resume) {
+      panvk_per_arch(cmd_open_batch)(cmd);
+      /* A final store or resolve may still be needed without another draw. */
+      if (preserve_fb)
+         panvk_per_arch(cmd_alloc_fb_desc)(cmd);
+   }
+#else
    panvk_stub();
+#endif
 }
 
 VKAPI_ATTR void VKAPI_CALL

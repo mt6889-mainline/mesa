@@ -871,6 +871,9 @@ panvk_per_arch(get_physical_device_properties)(
    const bool has_disk_cache = device->vk.disk_cache != NULL;
    unsigned max_threads_per_wg =
       pan_max_threads_per_wg(&device->kmod.dev->props);
+   const bool g77 = device->model->gpu_prod_id == PAN_PROD_ID(9, 0, 0);
+   const float timestamp_period =
+      PAN_ARCH >= 10 || g77 ? panvk_get_gpu_system_timestamp_period(device) : 0;
 
    /* Ensure that the max threads count per workgroup is valid for Bifrost */
    assert(PAN_ARCH > 8 || max_threads_per_wg <= 1024);
@@ -1055,9 +1058,9 @@ panvk_per_arch(get_physical_device_properties)(
       .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT,
       .maxSampleMaskWords = 1,
       .timestampComputeAndGraphics =
-         PAN_ARCH >= 10 && device->kmod.dev->props.gpu_can_query_timestamp,
-      .timestampPeriod =
-         PAN_ARCH >= 10 ? panvk_get_gpu_system_timestamp_period(device) : 0,
+         PAN_ARCH >= 10 ? device->kmod.dev->props.gpu_can_query_timestamp
+                        : timestamp_period > 0,
+      .timestampPeriod = timestamp_period,
       .maxClipDistances = 0,
       .maxCullDistances = 0,
       .maxCombinedClipAndCullDistances = 0,
