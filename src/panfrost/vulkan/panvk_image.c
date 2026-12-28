@@ -290,7 +290,8 @@ panvk_image_get_explicit_mod(
    assert(!vk_format_is_depth_or_stencil(image->vk.format));
    assert(image->vk.samples == 1);
    assert(image->vk.image_type != VK_IMAGE_TYPE_3D);
-   assert(panvk_image_can_use_mod(image, iusage, mod, false));
+   if (!panvk_image_can_use_mod(image, iusage, mod, false))
+      return DRM_FORMAT_MOD_INVALID;
 
    return mod;
 }
@@ -469,6 +470,15 @@ panvk_image_init_layouts(struct panvk_image *image,
 
    const struct pan_mod_handler *mod_handler =
       pan_mod_get_handler(arch, image->vk.drm_format_mod);
+   if (!mod_handler)
+      return panvk_error(image->vk.base.device, VK_ERROR_FORMAT_NOT_SUPPORTED);
+
+   if (explicit_info &&
+       (explicit_info->drmFormatModifierPlaneCount < image->plane_count ||
+        !explicit_info->pPlaneLayouts))
+      return panvk_error(image->vk.base.device,
+                         VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+
    const bool should_checksum =
       arch >= 10 && panvk_should_checksum(image, pCreateInfo);
    image->crc_safe_external = should_checksum && wsi_info != NULL;
