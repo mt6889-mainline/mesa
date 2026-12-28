@@ -24,6 +24,7 @@
 #include "panvk_priv_bo.h"
 #include "panvk_queue.h"
 
+#include "util/libsync.h"
 #include "vk_drm_syncobj.h"
 #include "vk_framebuffer.h"
 
@@ -31,7 +32,7 @@
 
 #include "drm-uapi/panfrost_drm.h"
 
-static void
+static VkResult
 panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
                          struct panvk_cmd_buffer *cmdbuf,
                          struct panvk_batch *batch, uint32_t *bos,
@@ -98,7 +99,8 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
       };
 
       ret = pan_kmod_ioctl(dev->drm_fd, DRM_IOCTL_PANFROST_SUBMIT, &submit);
-      assert(!ret);
+      if (ret)
+         return vk_queue_set_lost(&queue->vk, "JM vertex/compute submit: %m");
 
       if (PANVK_DEBUG(TRACE) || PANVK_DEBUG(SYNC)) {
          ret = pan_kmod_sync_wait(dev->kmod.dev, &submit.out_sync, 1,
@@ -142,7 +144,8 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
       }
 
       ret = pan_kmod_ioctl(dev->drm_fd, DRM_IOCTL_PANFROST_SUBMIT, &submit);
-      assert(!ret);
+      if (ret)
+         return vk_queue_set_lost(&queue->vk, "JM fragment submit: %m");
       if (PANVK_DEBUG(TRACE) || PANVK_DEBUG(SYNC)) {
          ret = pan_kmod_sync_wait(dev->kmod.dev, &submit.out_sync, 1,
                                   INT64_MAX, 0, NULL);
@@ -170,29 +173,64 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
       pandecode_next_frame(dev->debug.decode_ctx);
 
    batch->issued = true;
+   return VK_SUCCESS;
 }
 
-static void
+static VkResult
 panvk_queue_transfer_sync(struct panvk_gpu_queue *queue, uint32_t syncobj)
 {
    struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
-   ASSERTED int ret;
+   int fd;
+   if (pan_kmod_sync_export_file(dev->kmod.dev, queue->sync, &fd))
+      return vk_queue_set_lost(&queue->vk, "JM fence export: %m");
 
-   struct drm_syncobj_handle handle = {
-      .handle = queue->sync,
-      .flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE,
-      .fd = -1,
-   };
+   int ret = pan_kmod_sync_import_file(dev->kmod.dev, syncobj, fd);
+   close(fd);
+   if (ret)
+      return vk_queue_set_lost(&queue->vk, "JM fence import: %m");
 
-   ret = pan_kmod_ioctl(dev->drm_fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &handle);
-   assert(!ret);
-   assert(handle.fd >= 0);
+   return VK_SUCCESS;
+}
 
-   handle.handle = syncobj;
-   ret = pan_kmod_ioctl(dev->drm_fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &handle);
-   assert(!ret);
+/* Without a job chain there is no submit ioctl to consume waits. Fold
+ * them into the queue fence before publishing signals or accepting more
+ * work. In particular, an Android release fence may have no commands.
+ */
+static VkResult
+panvk_queue_merge_waits(struct panvk_gpu_queue *queue, const uint32_t *fences,
+                        unsigned count)
+{
+   struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
+   int merged;
 
-   close(handle.fd);
+   assert(count && fences[0] == queue->sync);
+   if (count == 1)
+      return VK_SUCCESS;
+
+   if (pan_kmod_sync_export_file(dev->kmod.dev, queue->sync, &merged))
+      return vk_queue_set_lost(&queue->vk, "JM queue fence export: %m");
+
+   for (unsigned i = 1; i < count; ++i) {
+      int fd;
+      if (pan_kmod_sync_export_file(dev->kmod.dev, fences[i], &fd)) {
+         close(merged);
+         return vk_queue_set_lost(&queue->vk, "JM wait fence export: %m");
+      }
+
+      int ret = sync_accumulate("panvk-jm", &merged, fd);
+      close(fd);
+      if (ret) {
+         close(merged);
+         return vk_queue_set_lost(&queue->vk, "JM wait fence merge: %m");
+      }
+   }
+
+   int ret = pan_kmod_sync_import_file(dev->kmod.dev, queue->sync, merged);
+   close(merged);
+   if (ret)
+      return vk_queue_set_lost(&queue->vk, "JM merged fence import: %m");
+
+   return VK_SUCCESS;
 }
 
 static void
@@ -216,7 +254,7 @@ panvk_add_wait_event_syncobjs(struct panvk_batch *batch, uint32_t *in_fences,
    }
 }
 
-static void
+static VkResult
 panvk_signal_event_syncobjs(struct panvk_gpu_queue *queue,
                             struct panvk_batch *batch)
 {
@@ -225,7 +263,9 @@ panvk_signal_event_syncobjs(struct panvk_gpu_queue *queue,
    util_dynarray_foreach(&batch->event_ops, struct panvk_cmd_event_op, op) {
       switch (op->type) {
       case PANVK_EVENT_OP_SET: {
-         panvk_queue_transfer_sync(queue, op->event->syncobj);
+         VkResult result = panvk_queue_transfer_sync(queue, op->event->syncobj);
+         if (result != VK_SUCCESS)
+            return result;
          break;
       }
       case PANVK_EVENT_OP_RESET: {
@@ -235,9 +275,8 @@ panvk_signal_event_syncobjs(struct panvk_gpu_queue *queue,
             .handles = (uint64_t)(uintptr_t)&event->syncobj,
             .count_handles = 1};
 
-         ASSERTED int ret = pan_kmod_ioctl(dev->drm_fd,
-                                  DRM_IOCTL_SYNCOBJ_RESET, &objs);
-         assert(!ret);
+         if (pan_kmod_ioctl(dev->drm_fd, DRM_IOCTL_SYNCOBJ_RESET, &objs))
+            return vk_queue_set_lost(&queue->vk, "JM event reset: %m");
          break;
       }
       case PANVK_EVENT_OP_WAIT:
@@ -247,6 +286,8 @@ panvk_signal_event_syncobjs(struct panvk_gpu_queue *queue,
          UNREACHABLE("bad panvk_cmd_event_op type\n");
       }
    }
+
+   return VK_SUCCESS;
 }
 
 VkResult
@@ -254,6 +295,7 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
 {
    struct panvk_gpu_queue *queue = container_of(vk_queue, struct panvk_gpu_queue, vk);
    struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
+   VkResult result;
 
    unsigned nr_semaphores = submit->wait_count + 1;
    uint32_t semaphores[nr_semaphores];
@@ -325,11 +367,26 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
 
          panvk_add_wait_event_syncobjs(batch, in_fences, &nr_in_fences);
 
-         panvk_queue_submit_batch(queue, cmdbuf, batch, bos, nr_bos, in_fences,
-                                  nr_in_fences);
+         if (batch->vtc_jc.first_job || batch->frag_jc.first_job)
+            result = panvk_queue_submit_batch(queue, cmdbuf, batch, bos, nr_bos,
+                                              in_fences, nr_in_fences);
+         else
+            result = panvk_queue_merge_waits(queue, in_fences, nr_in_fences);
+         if (result != VK_SUCCESS)
+            return result;
 
-         panvk_signal_event_syncobjs(queue, batch);
+         /* Later batches depend on these waits through queue->sync. */
+         nr_semaphores = 1;
+         result = panvk_signal_event_syncobjs(queue, batch);
+         if (result != VK_SUCCESS)
+            return result;
       }
+   }
+
+   if (nr_semaphores > 1) {
+      result = panvk_queue_merge_waits(queue, semaphores, nr_semaphores);
+      if (result != VK_SUCCESS)
+         return result;
    }
 
    /* Transfer the out fence to signal semaphores */
@@ -338,7 +395,9 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
       struct vk_drm_syncobj *syncobj =
          vk_sync_as_drm_syncobj(submit->signals[i].sync);
 
-      panvk_queue_transfer_sync(queue, syncobj->syncobj);
+      result = panvk_queue_transfer_sync(queue, syncobj->syncobj);
+      if (result != VK_SUCCESS)
+         return result;
    }
 
    return VK_SUCCESS;
