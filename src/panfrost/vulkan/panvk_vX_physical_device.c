@@ -817,13 +817,13 @@ panvk_per_arch(get_physical_device_features)(
 }
 
 static uint32_t
-get_api_version()
+get_api_version(bool g77_supports_vulkan_1_4)
 {
    const uint32_t version_override = vk_get_version_override();
    if (version_override)
       return version_override;
 
-   if (PAN_ARCH >= 10)
+   if (PAN_ARCH >= 10 || g77_supports_vulkan_1_4)
       return VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION);
 
    return VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION);
@@ -874,6 +874,12 @@ panvk_per_arch(get_physical_device_properties)(
    const bool g77 = device->model->gpu_prod_id == PAN_PROD_ID(9, 0, 0);
    const float timestamp_period =
       PAN_ARCH >= 10 || g77 ? panvk_get_gpu_system_timestamp_period(device) : 0;
+   /* Core 1.4 requires graphics and compute timestamps, at least eight
+    * color attachments and at least 256 compute invocations per workgroup.
+    */
+   const bool g77_supports_vulkan_1_4 =
+      g77 && timestamp_period > 0 && max_cbuf_atts >= 8 &&
+      max_threads_per_wg >= 256;
 
    /* Ensure that the max threads count per workgroup is valid for Bifrost */
    assert(PAN_ARCH > 8 || max_threads_per_wg <= 1024);
@@ -891,7 +897,7 @@ panvk_per_arch(get_physical_device_properties)(
    }
 
    *properties = (struct vk_properties){
-      .apiVersion = get_api_version(),
+      .apiVersion = get_api_version(g77_supports_vulkan_1_4),
       .driverVersion = vk_get_driver_version(),
       .vendorID =
          instance->drirc.debug.force_vk_vendor ? instance->drirc.debug.force_vk_vendor : ARM_VENDOR_ID,
